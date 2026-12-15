@@ -1,0 +1,40 @@
+name: Build x64 and x86 Minidriver
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build x64 (MSVC)
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          mkdir out\x64
+          rc /fo version_x64.res version.rc
+          cl /O2 /W4 /LD /MT esteid2018md.c version_x64.res /Fe:out\x64\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib
+
+      - name: Build x86 (MSVC)
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars32.bat"
+          mkdir out\x86
+          rc /fo version_x86.res version.rc
+          cl /O2 /W4 /LD /MT esteid2018md.c version_x86.res /Fe:out\x86\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib
+
+      - name: Upload unsigned artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: esteid2018md-unsigned
+          path: |
+            out/x64/esteid2018md.dll
+            out/x86/esteid2018md.dll
+            scripts/deploy.ps1
+            scripts/rollback.ps1

@@ -1,0 +1,14 @@
+# Build outputs & signed local artifacts (never commit signed binaries)
+dist/
+out/
+*.dll
+*.res
+*.obj
+*.lib
+*.exp
+*.pdb
+*.rar
+*.zip
+install_test.ps1
+cardmod.h
+README_DEPLOY.md
