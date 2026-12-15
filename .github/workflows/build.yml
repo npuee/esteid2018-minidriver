@@ -76,6 +76,7 @@ jobs:
           VER: ${{ steps.ver.outputs.version }}
         run: |
           $tag = $env:GITHUB_REF_NAME
+          $notes = "Unsigned x64 + x86 MSVC build (v$env:VER) with deploy.ps1 and rollback.ps1. Sign both DLLs with your enterprise code-signing certificate before deploying."
           gh release create $tag "out\esteid2018md-v$env:VER-unsigned.zip" `
             --title "EstEID Minidriver $tag (unsigned)" `
-            --notes "Unsigned x64 + x86 MSVC build (`v$env:VER`) with `deploy.ps1` and `rollback.ps1`. Sign both DLLs with your enterprise code-signing certificate before deploying."
+            --notes $notes
