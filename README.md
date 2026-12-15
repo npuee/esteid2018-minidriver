@@ -71,27 +71,67 @@ foreach ($f in @("out\x64\esteid2018md.dll", "out\x86\esteid2018md.dll", "script
 }
 ```
 
-### 2. Deploy via Group Policy Preferences (Recommended)
-GPO Preferences self-heal every 90 minutes, so future Open-EID / DigiDoc4 updates will not revert the minidriver back to stock IDEMIA:
+### 2. Deploy via Group Policy (GPO)
 
-1. Copy signed `x64\esteid2018md.dll` and `x86\esteid2018md.dll` to a read-only share accessible by `Domain Computers`.
-2. **Computer Configuration → Preferences → Windows Settings → Files** (`Replace`):
-   - `x64\esteid2018md.dll` → `%SystemRoot%\System32\esteid2018md.dll`
-   - `x86\esteid2018md.dll` → `%SystemRoot%\SysWOW64\esteid2018md.dll`
-3. **Computer Configuration → Preferences → Windows Settings → Registry** (`Update`, `REG_SZ`, Value name: `80000001`, Value data: `esteid2018md.dll`):
-   - `HKLM\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device`
-   - `HKLM\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device on Cosmo X`
-   - `HKLM\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device`
-   - `HKLM\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device on Cosmo X`
+#### Method A — GPO Preferences: Files + Registry *(Recommended)*
+Zero scripts, no reboot required, and **self-healing every 90 minutes** — even if a future Open-EID / DigiDoc4 update resets the registry back to `EestiMinidriver64.dll`, Group Policy automatically repairs it.
 
-### 3. Deploy via Script (SCCM / MECM / PDQ / GPO Startup Script)
-Place the signed `x64\esteid2018md.dll`, `x86\esteid2018md.dll`, and `scripts\deploy.ps1` in one folder and run as `SYSTEM`:
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
-```
+1. **Stage the signed DLLs on a domain share** readable by `Domain Computers` (e.g. `NETLOGON`):
+   ```text
+   \\<domain>\NETLOGON\esteid2018md\x64\esteid2018md.dll
+   \\<domain>\NETLOGON\esteid2018md\x86\esteid2018md.dll
+   ```
+2. **Create and link a GPO** in Group Policy Management (`gpmc.msc`) — e.g. `Workstations - EstEID2018 Minidriver` — linked to your pilot workstation OU first (ensure `Domain Computers` has **Read** permission).
+3. **Copy the DLLs** via **Computer Configuration → Preferences → Windows Settings → Files** (create 2 items, Action: **`Replace`**):
 
-### 4. Rollback
-Run `scripts\rollback.ps1` elevated (or revert the 4 GPO Registry items back to `EestiMinidriver64.dll` / `EestiMinidriver.dll`).
+   | Action | Source file(s) | Destination file |
+   |---|---|---|
+   | `Replace` | `\\<domain>\NETLOGON\esteid2018md\x64\esteid2018md.dll` | `%SystemRoot%\System32\esteid2018md.dll` |
+   | `Replace` | `\\<domain>\NETLOGON\esteid2018md\x86\esteid2018md.dll` | `%SystemRoot%\SysWOW64\esteid2018md.dll` |
+
+   *(Files copied into `System32` / `SysWOW64` automatically inherit Windows default ACLs, which already grant `ALL APPLICATION PACKAGES (S-1-15-2-1): Read & Execute`.)*
+
+4. **Point EstEID 2018 cards to the minidriver** via **Computer Configuration → Preferences → Windows Settings → Registry** (create 4 items, all with Action: **`Update`**, Hive: **`HKEY_LOCAL_MACHINE`**, Value name: **`80000001`**, Value type: **`REG_SZ`**, Value data: **`esteid2018md.dll`**):
+
+   | # | Key Path | Target |
+   |---|---|---|
+   | 1 | `SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device` | Cosmo v8 (64-bit) |
+   | 2 | `SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device on Cosmo X` | Cosmo X (64-bit) |
+   | 3 | `SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device` | Cosmo v8 (32-bit / WOW64) |
+   | 4 | `SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device on Cosmo X` | Cosmo X (32-bit / WOW64) |
+
+   > **Notes:**
+   > - `80000001` is Microsoft's fixed `SCARD_PROVIDER_CARD_MODULE` registry constant (identical on every Windows PC).
+   > - **Recommended Item-Level Targeting:** On each of the 4 Registry items, open **Common → Item-level targeting → New Item → Registry Match** (`Match type: Key exists`, Hive: `HKEY_LOCAL_MACHINE`, same Key Path). This ensures GPO only modifies workstations where Open-EID is already installed and never creates incomplete keys.
+   > - **EstEID 2025 (Thales `estgsv4md.dll`)** uses `Estonia eID MAV5.1 Card` and is completely untouched.
+
+5. **AppLocker (if DLL Rules are enforced):**
+   Under **Computer Configuration → Policies → Windows Settings → Security Settings → Application Control Policies → AppLocker → DLL Rules**, ensure a **Publisher rule** allows your enterprise code-signing certificate (default `%WINDIR%\*` rules also cover `System32`/`SysWOW64`).
+
+6. **Apply & verify on a pilot workstation (no reboot required):**
+   ```powershell
+   gpupdate /force
+   Stop-Process -Name "Microsoft.AAD.BrokerPlugin","ms-teams" -Force -ErrorAction SilentlyContinue
+
+   # Verify registry, signature, and smart card key access
+   Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards\Estonian eID Device" -Name "80000001"
+   Get-AuthenticodeSignature "$env:SystemRoot\System32\esteid2018md.dll" | Select-Object Status, SignerCertificate
+   certutil -scinfo -silent
+   ```
+
+#### Method B — GPO Computer Startup Script (or SCCM / MECM / PDQ)
+If you prefer scripted deployment instead of GPO Preferences:
+1. Place the signed `x64\esteid2018md.dll`, `x86\esteid2018md.dll`, and `scripts\deploy.ps1` in `\\<domain>\NETLOGON\esteid2018md\`.
+2. In your GPO, open **Computer Configuration → Policies → Windows Settings → Scripts (Startup/Shutdown) → Startup → PowerShell Scripts** and add `\\<domain>\NETLOGON\esteid2018md\deploy.ps1` (runs as `SYSTEM` at startup, handles locked DLL replacement, sets explicit `S-1-15-2-1:(RX)` ACLs, and updates all 4 registry keys idempotently).
+   - For SCCM / MECM / PDQ, run as `SYSTEM`:
+     ```powershell
+     powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
+     ```
+
+### 3. Rollback
+Once RIA / IDEMIA releases an official AppContainer-safe minidriver:
+- **GPO Preferences:** Change the 4 Registry items' Value data back to `EestiMinidriver64.dll` (items 1 & 2) and `EestiMinidriver.dll` (items 3 & 4), then delete the 2 File items (or set Action to `Delete`).
+- **Scripted:** Run `scripts\rollback.ps1` elevated (`SYSTEM`).
 
 ---
 
