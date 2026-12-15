@@ -3,8 +3,12 @@ name: Build x64 and x86 Minidriver
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,33 +17,65 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Read version from version.rc
+        id: ver
+        shell: pwsh
+        run: |
+          $rc = Get-Content version.rc -Raw
+          if ($rc -match 'VALUE\s+"FileVersion",\s*"([^"]+)"') { $v = $Matches[1] } else { $v = "1.0.0.0" }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "Detected version: v$v"
+
       - name: Build x64 and x86 (MSVC)
         shell: cmd
+        env:
+          VER: ${{ steps.ver.outputs.version }}
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSDIR=%%i
           echo Visual Studio: %VSDIR%
 
-          mkdir out\x64
-          mkdir out\x86
+          mkdir out\v%VER%\x64
+          mkdir out\v%VER%\x86
 
           setlocal
           call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
           rc /fo version_x64.res version.rc || exit /b 1
-          cl /O2 /W4 /LD /MT esteid2018md.c version_x64.res /Fe:out\x64\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib || exit /b 1
+          cl /O2 /W4 /LD /MT esteid2018md.c version_x64.res /Fe:out\v%VER%\x64\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib || exit /b 1
           endlocal
 
           setlocal
           call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat"
           rc /fo version_x86.res version.rc || exit /b 1
-          cl /O2 /W4 /LD /MT esteid2018md.c version_x86.res /Fe:out\x86\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib || exit /b 1
+          cl /O2 /W4 /LD /MT esteid2018md.c version_x86.res /Fe:out\v%VER%\x86\esteid2018md.dll /link /DEF:esteid2018md.def winscard.lib crypt32.lib || exit /b 1
           endlocal
+
+          copy scripts\deploy.ps1 out\v%VER%\deploy.ps1
+          copy scripts\rollback.ps1 out\v%VER%\rollback.ps1
+
+      - name: Package zip
+        shell: pwsh
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          Compress-Archive -Path "out\v$env:VER" -DestinationPath "out\esteid2018md-v$env:VER-unsigned.zip" -Force
+          Get-FileHash "out\v$env:VER\x64\esteid2018md.dll","out\v$env:VER\x86\esteid2018md.dll","out\esteid2018md-v$env:VER-unsigned.zip" -Algorithm SHA256 | Format-Table -AutoSize
 
       - name: Upload unsigned artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: esteid2018md-unsigned
+          name: esteid2018md-v${{ steps.ver.outputs.version }}-unsigned
           path: |
-            out/x64/esteid2018md.dll
-            out/x86/esteid2018md.dll
-            scripts/deploy.ps1
-            scripts/rollback.ps1
+            out/v${{ steps.ver.outputs.version }}/**
+            out/esteid2018md-v${{ steps.ver.outputs.version }}-unsigned.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag "out\esteid2018md-v$env:VER-unsigned.zip" `
+            --title "EstEID Minidriver $tag (unsigned)" `
+            --notes "Unsigned x64 + x86 MSVC build (`v$env:VER`) with `deploy.ps1` and `rollback.ps1`. Sign both DLLs with your enterprise code-signing certificate before deploying."

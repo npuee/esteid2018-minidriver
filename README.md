@@ -40,6 +40,19 @@ When authenticating to **Microsoft Entra ID CBA** on non-Entra-joined Windows 11
 
 ---
 
+## Where to Get Prebuilt Binaries
+
+All binaries published here are **unsigned** so you can audit the source and code-sign them with your own enterprise / AppLocker certificate:
+
+1. **GitHub Releases (recommended):** Download `esteid2018md-v<version>-unsigned.zip` from the [**Releases**](https://github.com/npuee/esteid2018-minidriver/releases) page. Inside is a versioned folder `v<version>\` containing:
+   - `x64\esteid2018md.dll` (for `C:\Windows\System32\`)
+   - `x86\esteid2018md.dll` (for `C:\Windows\SysWOW64\`)
+   - `deploy.ps1` & `rollback.ps1`
+2. **GitHub Actions (latest `main` build):** Open the [**Actions**](https://github.com/npuee/esteid2018-minidriver/actions) tab → click the latest green run → download the `esteid2018md-v<version>-unsigned` artifact.
+3. **Build locally:** Run `.\build.ps1` (packs into `out\v<version>\`).
+
+---
+
 ## Building From Source
 
 ### Option 1 — LLVM-MinGW (PowerShell)
@@ -47,9 +60,10 @@ When authenticating to **Microsoft Entra ID CBA** on non-Entra-joined Windows 11
 winget install -e --id MartinStorsjo.LLVM-MinGW.UCRT
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
-Outputs:
-- `out\x64\esteid2018md.dll` (~51 KB)
-- `out\x86\esteid2018md.dll` (~45 KB)
+Outputs are automatically packed into `out\v<version>\` (e.g. `out\v1.1.0.0\`):
+- `out\v1.1.0.0\x64\esteid2018md.dll` (~52 KB)
+- `out\v1.1.0.0\x86\esteid2018md.dll` (~47 KB)
+- `out\v1.1.0.0\deploy.ps1` & `out\v1.1.0.0\rollback.ps1`
 
 ### Option 2 — Microsoft Visual Studio (`cl.exe`)
 From an **x64 Native Tools Command Prompt** (repeat from **x86 Native Tools Command Prompt** for 32-bit):
@@ -66,8 +80,9 @@ cl /O2 /W4 /LD /MT esteid2018md.c version.res /Fe:esteid2018md.dll /link /DEF:es
 
 ### 1. Code-Sign Both DLLs (and Scripts if Required)
 ```powershell
+$ver = "v1.1.0.0" # folder from Releases zip or out\v<version>
 $cert = Get-Item "Cert:\CurrentUser\My\<YOUR_CODESIGN_THUMBPRINT>"
-foreach ($f in @("out\x64\esteid2018md.dll", "out\x86\esteid2018md.dll", "scripts\deploy.ps1", "scripts\rollback.ps1")) {
+foreach ($f in @("$ver\x64\esteid2018md.dll", "$ver\x86\esteid2018md.dll", "$ver\deploy.ps1", "$ver\rollback.ps1")) {
     Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 -TimestampServer "http://timestamp.digicert.com"
 }
 ```

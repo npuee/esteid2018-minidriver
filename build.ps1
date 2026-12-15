@@ -2,6 +2,15 @@ $ErrorActionPreference = "Stop"
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $dir
 
+# Read version from version.rc (e.g. 1.1.0.0 -> v1.1.0.0)
+$rcText = Get-Content "$dir\version.rc" -Raw
+if ($rcText -match 'VALUE\s+"FileVersion",\s*"([^"]+)"') {
+    $ver = $Matches[1]
+} else {
+    $ver = "1.0.0.0"
+}
+$outRoot = Join-Path $dir "out\v$ver"
+
 $gcc64 = Get-Command x86_64-w64-mingw32-gcc -ErrorAction SilentlyContinue
 if (-not $gcc64) {
     $cand = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter "x86_64-w64-mingw32-gcc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -11,7 +20,7 @@ if (-not $gcc64) {
 }
 if (-not $binDir) { throw "LLVM-MinGW not found." }
 
-New-Item -ItemType Directory -Force -Path "$dir\out\x64","$dir\out\x86" | Out-Null
+New-Item -ItemType Directory -Force -Path "$outRoot\x64","$outRoot\x86" | Out-Null
 
 function Inspect-PE($path) {
     $bytes = [System.IO.File]::ReadAllBytes($path)
@@ -61,25 +70,31 @@ function Inspect-PE($path) {
     Write-Host "  Imports: $($imports -join ', ')"
 }
 
+Write-Host "Packing version v$ver into $outRoot ..."
+
 # Build x64
 Write-Host "Building x64..."
 & "$binDir\x86_64-w64-mingw32-windres.exe" version.rc -O coff -o version_x64.res
 if ($LASTEXITCODE -ne 0) { throw "windres x64 failed" }
 & "$binDir\x86_64-w64-mingw32-gcc.exe" -O2 -Wall -Wextra -Wno-unknown-pragmas -shared -static-libgcc "-Wl,--kill-at" `
-    -o "$dir\out\x64\esteid2018md.dll" esteid2018md.c version_x64.res esteid2018md.def `
+    -o "$outRoot\x64\esteid2018md.dll" esteid2018md.c version_x64.res esteid2018md.def `
     -lwinscard -lcrypt32
 if ($LASTEXITCODE -ne 0) { throw "gcc x64 failed" }
-Inspect-PE "$dir\out\x64\esteid2018md.dll"
+Inspect-PE "$outRoot\x64\esteid2018md.dll"
 
 # Build x86
 Write-Host "Building x86..."
 & "$binDir\i686-w64-mingw32-windres.exe" version.rc -O coff -o version_x86.res
 if ($LASTEXITCODE -ne 0) { throw "windres x86 failed" }
 & "$binDir\i686-w64-mingw32-gcc.exe" -O2 -Wall -Wextra -Wno-unknown-pragmas -shared -static-libgcc "-Wl,--kill-at" `
-    -o "$dir\out\x86\esteid2018md.dll" esteid2018md.c version_x86.res esteid2018md.def `
+    -o "$outRoot\x86\esteid2018md.dll" esteid2018md.c version_x86.res esteid2018md.def `
     -lwinscard -lcrypt32
 if ($LASTEXITCODE -ne 0) { throw "gcc x86 failed" }
-Inspect-PE "$dir\out\x86\esteid2018md.dll"
+Inspect-PE "$outRoot\x86\esteid2018md.dll"
+
+Copy-Item "$dir\scripts\deploy.ps1" "$outRoot\deploy.ps1" -Force
+Copy-Item "$dir\scripts\rollback.ps1" "$outRoot\rollback.ps1" -Force
 
 Remove-Item version_x64.res, version_x86.res -Force -ErrorAction SilentlyContinue
-Write-Host "`nDone! Sign out\x64\esteid2018md.dll and out\x86\esteid2018md.dll before deploying." -ForegroundColor Green
+Write-Host "`nDone! Release folder ready: $outRoot" -ForegroundColor Green
+Write-Host "Sign $outRoot\x64\esteid2018md.dll and $outRoot\x86\esteid2018md.dll before deploying." -ForegroundColor Yellow
