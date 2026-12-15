@@ -110,8 +110,14 @@ static const BYTE IASECC_AID[16] = {
     0x07, 0x00, 0x00, 0xFE, 0x00, 0x00, 0x01, 0x00
 };
 
+static const BYTE THALES_AID[12] = {
+    0xA0, 0x00, 0x00, 0x00, 0x63, 0x50,
+    0x4B, 0x43, 0x53, 0x2D, 0x31, 0x35
+};
+
 typedef struct _ESTEID_CTX {
     DWORD dwProtocol;
+    BOOL  bIs2025;
     char  szDocNr[24];
     DWORD cbDocNr;
     BYTE  cardId[16];
@@ -237,25 +243,35 @@ static DWORD send_apdu(
     return SCARD_S_SUCCESS;
 }
 
-static DWORD esteid_select_aid(PCARD_DATA pCardData) {
-    BYTE cmd[22];
+static DWORD select_aid_bytes(PCARD_DATA pCardData, const BYTE *aid, BYTE aidLen) {
+    BYTE cmd[24];
     WORD sw = 0;
     BYTE resp[64];
     DWORD respLen = sizeof(resp);
     DWORD rc;
 
+    if (aidLen > 16) return SCARD_E_INVALID_PARAMETER;
+
     /* Try SELECT AID with P2=0x0C (no FCI) first */
-    cmd[0] = 0x00; cmd[1] = 0xA4; cmd[2] = 0x04; cmd[3] = 0x0C; cmd[4] = 16;
-    memcpy(cmd + 5, IASECC_AID, 16);
-    rc = send_apdu(pCardData, cmd, 21, resp, &respLen, &sw);
+    cmd[0] = 0x00; cmd[1] = 0xA4; cmd[2] = 0x04; cmd[3] = 0x0C; cmd[4] = aidLen;
+    memcpy(cmd + 5, aid, aidLen);
+    rc = send_apdu(pCardData, cmd, 5 + aidLen, resp, &respLen, &sw);
     if (rc == SCARD_S_SUCCESS && sw == 0x9000) return SCARD_S_SUCCESS;
 
     /* Fallback: SELECT AID with P2=0x04, Le=0x00 */
-    cmd[3] = 0x04; cmd[21] = 0x00;
+    cmd[3] = 0x04; cmd[5 + aidLen] = 0x00;
     respLen = sizeof(resp);
-    rc = send_apdu(pCardData, cmd, 22, resp, &respLen, &sw);
+    rc = send_apdu(pCardData, cmd, 6 + aidLen, resp, &respLen, &sw);
     if (rc != SCARD_S_SUCCESS) return rc;
     return (sw == 0x9000) ? SCARD_S_SUCCESS : SCARD_E_UNKNOWN_CARD;
+}
+
+static DWORD esteid_select_active_aid(PCARD_DATA pCardData) {
+    ESTEID_CTX *ctx = (ESTEID_CTX *)pCardData->pvVendorSpecific;
+    if (ctx && ctx->bIs2025) {
+        return select_aid_bytes(pCardData, THALES_AID, sizeof(THALES_AID));
+    }
+    return select_aid_bytes(pCardData, IASECC_AID, sizeof(IASECC_AID));
 }
 
 static DWORD esteid_select_mf(PCARD_DATA pCardData) {
@@ -274,14 +290,14 @@ static DWORD esteid_select_df(PCARD_DATA pCardData, BYTE dfHi, BYTE dfLo) {
     return (sw == 0x9000) ? SCARD_S_SUCCESS : SCARD_F_COMM_ERROR;
 }
 
-static DWORD esteid_select_ef_by_path(PCARD_DATA pCardData, const BYTE *path, BYTE pathLen) {
+static DWORD esteid_select_ef_by_path(PCARD_DATA pCardData, BYTE p1, const BYTE *path, BYTE pathLen) {
     BYTE cmd[24];
     BYTE resp[128];
     DWORD respLen = sizeof(resp);
     WORD sw = 0;
 
     if (pathLen == 0 || pathLen > 16) return SCARD_E_INVALID_PARAMETER;
-    cmd[0] = 0x00; cmd[1] = 0xA4; cmd[2] = 0x09; cmd[3] = 0x04; cmd[4] = pathLen;
+    cmd[0] = 0x00; cmd[1] = 0xA4; cmd[2] = p1; cmd[3] = 0x04; cmd[4] = pathLen;
     memcpy(cmd + 5, path, pathLen);
     cmd[5 + pathLen] = 0x00;
 
@@ -291,14 +307,38 @@ static DWORD esteid_select_ef_by_path(PCARD_DATA pCardData, const BYTE *path, BY
 }
 
 static DWORD esteid_read_docnr(PCARD_DATA pCardData, ESTEID_CTX *ctx) {
-    static const BYTE pathDocNr[4] = { 0x3F, 0x00, 0xD0, 0x03 };
-    BYTE cmd[5] = { 0x00, 0xB0, 0x00, 0x00, 0x0B };
     BYTE buf[32];
     DWORD bufLen = sizeof(buf);
     WORD sw = 0;
     DWORD rc;
 
-    rc = esteid_select_ef_by_path(pCardData, pathDocNr, sizeof(pathDocNr));
+    if (ctx->bIs2025) {
+        /* EstEID 2025 (Thales): DFDD:5007 contains raw 9-byte ASCII doc number */
+        static const BYTE pathDocNr25[4] = { 0xDF, 0xDD, 0x50, 0x07 };
+        BYTE cmd25[5] = { 0x00, 0xB0, 0x00, 0x00, 0x09 };
+
+        rc = esteid_select_ef_by_path(pCardData, 0x08, pathDocNr25, sizeof(pathDocNr25));
+        if (rc != SCARD_S_SUCCESS) return rc;
+
+        rc = send_apdu(pCardData, cmd25, sizeof(cmd25), buf, &bufLen, &sw);
+        if (rc != SCARD_S_SUCCESS || sw != 0x9000 || bufLen == 0) {
+            return SCARD_E_UNKNOWN_CARD;
+        }
+        while (bufLen > 0 && (buf[bufLen - 1] == 0x00 || buf[bufLen - 1] == ' ')) {
+            bufLen--;
+        }
+        if (bufLen == 0 || bufLen >= sizeof(ctx->szDocNr)) return SCARD_E_UNKNOWN_CARD;
+        memcpy(ctx->szDocNr, buf, bufLen);
+        ctx->szDocNr[bufLen] = '\0';
+        ctx->cbDocNr = bufLen;
+        return SCARD_S_SUCCESS;
+    }
+
+    /* EstEID 2018 (IDEMIA): 3F00:D003 contains ASN.1 OCTET STRING (tag 0x04) */
+    static const BYTE pathDocNr[4] = { 0x3F, 0x00, 0xD0, 0x03 };
+    BYTE cmd[5] = { 0x00, 0xB0, 0x00, 0x00, 0x0B };
+
+    rc = esteid_select_ef_by_path(pCardData, 0x09, pathDocNr, sizeof(pathDocNr));
     if (rc != SCARD_S_SUCCESS) return rc;
 
     rc = send_apdu(pCardData, cmd, sizeof(cmd), buf, &bufLen, &sw);
@@ -325,8 +365,14 @@ static DWORD esteid_read_docnr(PCARD_DATA pCardData, ESTEID_CTX *ctx) {
 }
 
 static DWORD esteid_read_auth_cert(PCARD_DATA pCardData, ESTEID_CTX *ctx) {
-    static const BYTE pathCert[6] = { 0x3F, 0x00, 0xAD, 0xF1, 0x34, 0x01 };
-    DWORD rc = esteid_select_ef_by_path(pCardData, pathCert, sizeof(pathCert));
+    DWORD rc;
+    if (ctx->bIs2025) {
+        static const BYTE pathCert25[4] = { 0xAD, 0xF1, 0x34, 0x11 };
+        rc = esteid_select_ef_by_path(pCardData, 0x08, pathCert25, sizeof(pathCert25));
+    } else {
+        static const BYTE pathCert18[6] = { 0x3F, 0x00, 0xAD, 0xF1, 0x34, 0x01 };
+        rc = esteid_select_ef_by_path(pCardData, 0x09, pathCert18, sizeof(pathCert18));
+    }
     if (rc != SCARD_S_SUCCESS) return rc;
 
     DWORD totalTarget = 0;
@@ -409,16 +455,38 @@ static DWORD esteid_read_auth_cert(PCARD_DATA pCardData, ESTEID_CTX *ctx) {
 }
 
 static DWORD esteid_get_pin1_retries(PCARD_DATA pCardData, DWORD *pTries) {
+    ESTEID_CTX *ctx = (ESTEID_CTX *)pCardData->pvVendorSpecific;
+    BYTE resp[64];
+    DWORD respLen = sizeof(resp);
+    WORD sw = 0;
+    DWORD rc;
+
+    if (ctx && ctx->bIs2025) {
+        static const BYTE cmd25[11] = {
+            0x00, 0xCB, 0x00, 0xFF, 0x05,
+            0xA0, 0x03, 0x83, 0x01, 0x81,
+            0x00
+        };
+        rc = send_apdu(pCardData, cmd25, sizeof(cmd25), resp, &respLen, &sw);
+        if (rc != SCARD_S_SUCCESS || sw != 0x9000 || respLen < 6) {
+            return SCARD_F_COMM_ERROR;
+        }
+        for (DWORD i = 0; i + 3 < respLen; i++) {
+            if (resp[i] == 0xDF && resp[i + 1] == 0x21 && resp[i + 2] >= 1) {
+                if (pTries) *pTries = (DWORD)resp[i + 3];
+                return SCARD_S_SUCCESS;
+            }
+        }
+        return SCARD_F_COMM_ERROR;
+    }
+
     static const BYTE cmd[16] = {
         0x00, 0xCB, 0x3F, 0xFF, 0x0A,
         0x4D, 0x08, 0x70, 0x06, 0xBF, 0x81, 0x01, 0x02, 0xA0, 0x80,
         0x00
     };
-    BYTE resp[64];
-    DWORD respLen = sizeof(resp);
-    WORD sw = 0;
 
-    DWORD rc = esteid_select_mf(pCardData);
+    rc = esteid_select_mf(pCardData);
     if (rc != SCARD_S_SUCCESS) return rc;
 
     rc = send_apdu(pCardData, cmd, sizeof(cmd), resp, &respLen, &sw);
@@ -557,16 +625,27 @@ static DWORD WINAPI md_CardAuthenticateEx(
         return SCARD_W_WRONG_CHV;
     }
 
-    DWORD rc = esteid_select_mf(pCardData);
-    if (rc != SCARD_S_SUCCESS) return rc;
+    ESTEID_CTX *ctx = (ESTEID_CTX *)pCardData->pvVendorSpecific;
+    if (!ctx) return SCARD_E_INVALID_PARAMETER;
 
+    DWORD rc;
     BYTE apdu[17];
     apdu[0] = 0x00;
     apdu[1] = 0x20;
     apdu[2] = 0x00;
-    apdu[3] = 0x01; /* PIN1 */
-    apdu[4] = 0x0C; /* 12 bytes padded with 0xFF */
-    memset(apdu + 5, 0xFF, 12);
+    apdu[4] = 0x0C; /* 12 bytes */
+
+    if (ctx->bIs2025) {
+        /* EstEID 2025 (Thales): PIN1 ref=0x81, 0x00-padded to 12 bytes */
+        apdu[3] = 0x81;
+        memset(apdu + 5, 0x00, 12);
+    } else {
+        /* EstEID 2018 (IDEMIA): MF global PIN1 ref=0x01, 0xFF-padded to 12 bytes */
+        rc = esteid_select_mf(pCardData);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        apdu[3] = 0x01;
+        memset(apdu + 5, 0xFF, 12);
+    }
     memcpy(apdu + 5, pbPinData, cbPinData);
 
     WORD sw = 0;
@@ -661,8 +740,8 @@ static DWORD WINAPI md_CardDeauthenticateEx(
     if (!pCardData) return SCARD_E_INVALID_PARAMETER;
     if (dwFlags != 0) return SCARD_E_INVALID_PARAMETER;
     if (PinId == 0) return SCARD_E_INVALID_PARAMETER;
-    /* Re-selecting the IAS/ECC AID resets EstEID2018 global PIN authentication state */
-    return esteid_select_aid(pCardData);
+    /* Re-selecting the active AID resets PIN authentication state */
+    return esteid_select_active_aid(pCardData);
 }
 
 static DWORD WINAPI md_CardDeauthenticate(
@@ -953,41 +1032,77 @@ static DWORD WINAPI md_CardSignData(
         memcpy(hash48, pInfo->pbData, 48);
     }
 
-    /* Select MF -> ADF1 (preserves global PIN1 authentication state) */
-    DWORD rc = esteid_select_mf(pCardData);
-    if (rc != SCARD_S_SUCCESS) return rc;
-
-    rc = esteid_select_df(pCardData, 0xAD, 0xF1);
-    if (rc != SCARD_S_SUCCESS) return rc;
-
-    /* MSE:SET for INTERNAL AUTHENTICATE: alg_ref=0x04, key_ref=0x81 */
-    static const BYTE mseSet[11] = {
-        0x00, 0x22, 0x41, 0xA4, 0x06,
-        0x80, 0x01, 0x04,
-        0x84, 0x01, 0x81
-    };
-    WORD sw = 0;
-    rc = send_apdu(pCardData, mseSet, sizeof(mseSet), NULL, NULL, &sw);
-    if (rc != SCARD_S_SUCCESS) return rc;
-    if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
-    if (sw != 0x9000) return SCARD_F_INTERNAL_ERROR;
-
-    /* INTERNAL AUTHENTICATE: 00 88 00 00 30 <hash48> 60 */
-    BYTE intAuth[5 + 48 + 1];
-    intAuth[0] = 0x00;
-    intAuth[1] = 0x88;
-    intAuth[2] = 0x00;
-    intAuth[3] = 0x00;
-    intAuth[4] = 0x30;
-    memcpy(intAuth + 5, hash48, 48);
-    intAuth[53] = 0x60; /* Le = 96 */
+    ESTEID_CTX *ctx = (ESTEID_CTX *)pCardData->pvVendorSpecific;
+    if (!ctx) return SCARD_E_INVALID_PARAMETER;
 
     BYTE sig[128];
     DWORD sigLen = sizeof(sig);
-    rc = send_apdu(pCardData, intAuth, sizeof(intAuth), sig, &sigLen, &sw);
-    if (rc != SCARD_S_SUCCESS) return rc;
-    if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
-    if (sw != 0x9000 || sigLen != ESTEID_P384_SIG_LEN) return SCARD_F_INTERNAL_ERROR;
+    WORD sw = 0;
+    DWORD rc;
+
+    if (ctx->bIs2025) {
+        /* EstEID 2025 (Thales): MSE:SET (0xB6, alg=0x54, key=0x01) -> PSO:HASH -> PSO:CDS */
+        static const BYTE mseSet25[11] = {
+            0x00, 0x22, 0x41, 0xB6, 0x06,
+            0x80, 0x01, 0x54,
+            0x84, 0x01, 0x01
+        };
+        rc = send_apdu(pCardData, mseSet25, sizeof(mseSet25), NULL, NULL, &sw);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
+        if (sw != 0x9000) return SCARD_F_INTERNAL_ERROR;
+
+        BYTE psoHash[5 + 2 + 48];
+        psoHash[0] = 0x00;
+        psoHash[1] = 0x2A;
+        psoHash[2] = 0x90;
+        psoHash[3] = 0xA0;
+        psoHash[4] = 0x32; /* 50 bytes: 0x90 0x30 + 48-byte digest */
+        psoHash[5] = 0x90;
+        psoHash[6] = 0x30;
+        memcpy(psoHash + 7, hash48, 48);
+        rc = send_apdu(pCardData, psoHash, sizeof(psoHash), NULL, NULL, &sw);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
+        if (sw != 0x9000) return SCARD_F_INTERNAL_ERROR;
+
+        static const BYTE psoCds[5] = { 0x00, 0x2A, 0x9E, 0x9A, 0x60 };
+        rc = send_apdu(pCardData, psoCds, sizeof(psoCds), sig, &sigLen, &sw);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
+        if (sw != 0x9000 || sigLen != ESTEID_P384_SIG_LEN) return SCARD_F_INTERNAL_ERROR;
+    } else {
+        /* EstEID 2018 (IDEMIA): Select MF -> ADF1 (preserves global PIN1) -> MSE:SET -> INTERNAL AUTH */
+        rc = esteid_select_mf(pCardData);
+        if (rc != SCARD_S_SUCCESS) return rc;
+
+        rc = esteid_select_df(pCardData, 0xAD, 0xF1);
+        if (rc != SCARD_S_SUCCESS) return rc;
+
+        static const BYTE mseSet[11] = {
+            0x00, 0x22, 0x41, 0xA4, 0x06,
+            0x80, 0x01, 0x04,
+            0x84, 0x01, 0x81
+        };
+        rc = send_apdu(pCardData, mseSet, sizeof(mseSet), NULL, NULL, &sw);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
+        if (sw != 0x9000) return SCARD_F_INTERNAL_ERROR;
+
+        BYTE intAuth[5 + 48 + 1];
+        intAuth[0] = 0x00;
+        intAuth[1] = 0x88;
+        intAuth[2] = 0x00;
+        intAuth[3] = 0x00;
+        intAuth[4] = 0x30;
+        memcpy(intAuth + 5, hash48, 48);
+        intAuth[53] = 0x60; /* Le = 96 */
+
+        rc = send_apdu(pCardData, intAuth, sizeof(intAuth), sig, &sigLen, &sw);
+        if (rc != SCARD_S_SUCCESS) return rc;
+        if (sw == 0x6982) return SCARD_W_SECURITY_VIOLATION;
+        if (sw != 0x9000 || sigLen != ESTEID_P384_SIG_LEN) return SCARD_F_INTERNAL_ERROR;
+    }
 
     PBYTE outSig = (PBYTE)pCardData->pfnCspAlloc(ESTEID_P384_SIG_LEN);
     if (!outSig) return SCARD_E_NO_MEMORY;
@@ -1266,7 +1381,23 @@ DWORD WINAPI CardAcquireContext(
 
     detect_protocol(pCardData->hScard, &ctx->dwProtocol);
 
-    DWORD rc = esteid_select_aid(pCardData);
+    /* Auto-detect EstEID 2025 (Thales: ATR 3B FF / 3B 8F) vs EstEID 2018 (IDEMIA: 3B DB / 3B DC) */
+    DWORD rc;
+    if (pCardData->pbAtr[1] == 0xFF || pCardData->pbAtr[1] == 0x8F) {
+        ctx->bIs2025 = TRUE;
+        rc = select_aid_bytes(pCardData, THALES_AID, sizeof(THALES_AID));
+        if (rc != SCARD_S_SUCCESS) {
+            ctx->bIs2025 = FALSE;
+            rc = select_aid_bytes(pCardData, IASECC_AID, sizeof(IASECC_AID));
+        }
+    } else {
+        ctx->bIs2025 = FALSE;
+        rc = select_aid_bytes(pCardData, IASECC_AID, sizeof(IASECC_AID));
+        if (rc != SCARD_S_SUCCESS) {
+            ctx->bIs2025 = TRUE;
+            rc = select_aid_bytes(pCardData, THALES_AID, sizeof(THALES_AID));
+        }
+    }
     if (rc != SCARD_S_SUCCESS) goto fail;
 
     rc = esteid_read_docnr(pCardData, ctx);
@@ -1275,9 +1406,9 @@ DWORD WINAPI CardAcquireContext(
     rc = esteid_read_auth_cert(pCardData, ctx);
     if (rc != SCARD_S_SUCCESS) goto fail;
 
-    /* Deterministic 16-byte cardid derived from "EE18" + doc number */
+    /* Deterministic 16-byte cardid derived from "EE18"/"EE25" + doc number */
     memset(ctx->cardId, 0, sizeof(ctx->cardId));
-    memcpy(ctx->cardId, "EE18", 4);
+    memcpy(ctx->cardId, ctx->bIs2025 ? "EE25" : "EE18", 4);
     DWORD copyLen = (ctx->cbDocNr < 12) ? ctx->cbDocNr : 12;
     memcpy(ctx->cardId + 4, ctx->szDocNr, copyLen);
 

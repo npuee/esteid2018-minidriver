@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     1,0,0,0
-PRODUCTVERSION  1,0,0,0
+FILEVERSION     1,1,0,0
+PRODUCTVERSION  1,1,0,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0
 FILEOS          VOS_NT_WINDOWS32
@@ -14,12 +14,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "Enterprise IT"
-            VALUE "FileDescription",  "EstEID 2018 AppContainer-Safe Smart Card Minidriver"
-            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "FileDescription",  "EstEID 2018/2025 AppContainer-Safe Smart Card Minidriver"
+            VALUE "FileVersion",      "1.1.0.0"
             VALUE "InternalName",     "esteid2018md"
             VALUE "OriginalFilename", "esteid2018md.dll"
-            VALUE "ProductName",      "EstEID 2018 Smart Card Minidriver"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductName",      "EstEID Smart Card Minidriver"
+            VALUE "ProductVersion",   "1.1.0.0"
         END
     END
     BLOCK "VarFileInfo"

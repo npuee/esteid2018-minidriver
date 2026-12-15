@@ -32,10 +32,11 @@ When authenticating to **Microsoft Entra ID CBA** on non-Entra-joined Windows 11
 
 ## Supported Cards
 
-| Card | ATR | Registry Key |
-|---|---|---|
-| EstEID 2018 (IDEMIA Cosmo v8) | `3B DB 96 00 80 B1 FE 45 1F 83 00 12 23 3F 53 65 49 44 0F 90 00 F1` | `Estonian eID Device` |
-| EstEID 2018 v2 (IDEMIA Cosmo X) | `3B DC 96 00 80 B1 FE 45 1F 83 00 12 23 3F 54 65 49 44 32 0F 90 00 C3` | `Estonian eID Device on Cosmo X` |
+| Card | ATR | Registry Key | Default Status |
+|---|---|---|---|
+| EstEID 2018 (IDEMIA Cosmo v8) | `3B DB 96 00 80 B1 FE 45 1F 83 00 12 23 3F 53 65 49 44 0F 90 00 F1` | `Estonian eID Device` | Enabled by `deploy.ps1` |
+| EstEID 2018 v2 (IDEMIA Cosmo X) | `3B DC 96 00 80 B1 FE 45 1F 83 00 12 23 3F 54 65 49 44 32 0F 90 00 C3` | `Estonian eID Device on Cosmo X` | Enabled by `deploy.ps1` |
+| EstEID 2025 (Thales MAV5.1) | `3B FF 96 00 00 80 31 FE 43 80 31 B8 53 65 49 44 ...` / `3B 8F ...` | `Estonia eID MAV5.1 Card` / `Estonia eID MAV5.1 Card CL` | **Built-in opt-in fallback** (leaves Thales `estgsv4md.dll` untouched unless enabled) |
 
 ---
 
@@ -128,7 +129,25 @@ If you prefer scripted deployment instead of GPO Preferences:
      powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1
      ```
 
-### 3. Rollback
+### 3. Optional Emergency Fallback for EstEID 2025 (Thales)
+By default, `deploy.ps1` and the GPO above leave **EstEID 2025 (Thales `estgsv4md.dll`)** untouched.
+`esteid2018md.dll` v1.1+ includes built-in auto-detection and APDU support for **EstEID 2025** (`THALES_AID`, `DFDD:5007`, `ADF1:3411`, `PIN1 0x81`, `MSE:SET 0xB6` + `PSO:HASH` + `PSO:CDS`).
+
+If stock Thales `estgsv4md.dll` ever fails inside `Microsoft.AAD.BrokerPlugin.exe`, you do **not** need to recompile or re-sign — simply point the EstEID 2025 keys' `80000001` value to `esteid2018md.dll` as well:
+```powershell
+foreach ($root in @(
+    "HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards"
+)) {
+    foreach ($card in @("Estonia eID MAV5.1 Card", "Estonia eID MAV5.1 Card CL")) {
+        $p = Join-Path $root $card
+        if (Test-Path $p) { Set-ItemProperty -Path $p -Name "80000001" -Value "esteid2018md.dll" -Type String }
+    }
+}
+```
+*(To revert EstEID 2025 back to stock Thales, set `80000001` back to `estgsv4md.dll`.)*
+
+### 4. Rollback
 Once RIA / IDEMIA releases an official AppContainer-safe minidriver:
 - **GPO Preferences:** Change the 4 Registry items' Value data back to `EestiMinidriver64.dll` (items 1 & 2) and `EestiMinidriver.dll` (items 3 & 4), then delete the 2 File items (or set Action to `Delete`).
 - **Scripted:** Run `scripts\rollback.ps1` elevated (`SYSTEM`).
